@@ -26,7 +26,7 @@ use tray::{AppTray, TrayAction};
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Port Killer")
+            .with_title("Killswitch")
             .with_inner_size([920.0, 620.0])
             .with_min_inner_size([640.0, 400.0]),
         ..Default::default()
@@ -53,14 +53,14 @@ fn main() -> eframe::Result {
             visuals.panel_fill = egui::Color32::from_rgb(15, 16, 15);
             visuals.window_fill = egui::Color32::from_rgb(22, 24, 22);
             visuals.extreme_bg_color = egui::Color32::from_rgb(11, 12, 11);
-            visuals.selection.bg_fill = egui::Color32::from_rgba_unmultiplied(5, 168, 100, 65);
-            visuals.selection.stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(15, 191, 117));
+            visuals.selection.bg_fill = egui::Color32::from_rgba_unmultiplied(244, 63, 94, 65);
+            visuals.selection.stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(251, 113, 133));
             visuals.widgets.noninteractive.bg_fill = egui::Color32::from_rgb(22, 24, 22);
             visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(34, 38, 34));
             visuals.widgets.inactive.bg_fill = egui::Color32::from_rgb(26, 29, 26);
             visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(36, 41, 36);
-            visuals.widgets.active.bg_fill = egui::Color32::from_rgb(5, 168, 100);
-            visuals.hyperlink_color = egui::Color32::from_rgb(44, 211, 140);
+            visuals.widgets.active.bg_fill = egui::Color32::from_rgb(244, 63, 94);
+            visuals.hyperlink_color = egui::Color32::from_rgb(253, 164, 175);
             cc.egui_ctx.set_visuals(visuals);
             Ok(Box::new(PortKillerApp::new()))
         }),
@@ -224,7 +224,7 @@ impl eframe::App for PortKillerApp {
         egui::Panel::top("top_bar").show(ui, |ui| {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                ui.heading("Port Killer");
+                ui.heading("Killswitch");
                 ui.add_space(6.0);
                 ui.add(
                     egui::TextEdit::singleline(&mut self.filter)
