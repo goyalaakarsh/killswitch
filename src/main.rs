@@ -6,8 +6,8 @@ mod tray;
 
 use config::AppConfig;
 use eframe::egui;
-use scanner::{PortEntry, PortScanner};
-use std::collections::BTreeMap;
+use scanner::{ping_port, PortCategory, PortEntry, PortScanner};
+use std::collections::{BTreeMap, HashSet};
 use std::process::Command;
 use std::time::{Duration, Instant};
 use tray::{AppTray, TrayAction};
@@ -16,8 +16,8 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Port Killer")
-            .with_inner_size([780.0, 560.0])
-            .with_min_inner_size([560.0, 360.0]),
+            .with_inner_size([920.0, 620.0])
+            .with_min_inner_size([640.0, 400.0]),
         ..Default::default()
     };
 
@@ -28,17 +28,33 @@ fn main() -> eframe::Result {
     )
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CatFilter {
+    All,
+    Pinned,
+    Dev,
+    AiMcp,
+    Database,
+    Web,
+    Container,
+}
+
 struct PortKillerApp {
     cfg: AppConfig,
     scanner: PortScanner,
     tray: Option<AppTray>,
     entries: Vec<PortEntry>,
+    prev_pinned_live: HashSet<u16>,
+    event_log: Vec<String>,
+    show_events: bool,
     filter: String,
+    cat_filter: CatFilter,
     show_settings: bool,
     pinned_input: String,
     roots_input: String,
     aliases_input: String,
     start_on_boot: bool,
+    confirm_target: Option<(u32, String)>,
     status: Option<(String, bool, Instant)>,
     last_refresh: Instant,
     quitting: bool,
@@ -64,6 +80,11 @@ impl PortKillerApp {
 
         let mut scanner = PortScanner::new();
         let entries = scanner.scan(&cfg);
+        let prev_pinned_live: HashSet<u16> = entries
+            .iter()
+            .filter(|e| e.is_pinned)
+            .map(|e| e.port)
+            .collect();
         let tray = AppTray::new().ok();
 
         Self {
@@ -71,12 +92,17 @@ impl PortKillerApp {
             scanner,
             tray,
             entries,
+            prev_pinned_live,
+            event_log: Vec::new(),
+            show_events: false,
             filter: String::new(),
+            cat_filter: CatFilter::All,
             show_settings: false,
             pinned_input,
             roots_input,
             aliases_input,
             start_on_boot,
+            confirm_target: None,
             status: None,
             last_refresh: Instant::now(),
             quitting: false,
@@ -84,7 +110,20 @@ impl PortKillerApp {
     }
 
     fn refresh(&mut self) {
-        self.entries = self.scanner.scan(&self.cfg);
+        let next = self.scanner.scan(&self.cfg);
+        if self.cfg.notify_port_changes {
+            let now_live: HashSet<u16> =
+                next.iter().filter(|e| e.is_pinned).map(|e| e.port).collect();
+            for p in now_live.difference(&self.prev_pinned_live) {
+                self.event_log.insert(0, format!("UP   :{p} started listening"));
+            }
+            for p in self.prev_pinned_live.difference(&now_live) {
+                self.event_log.insert(0, format!("DOWN :{p} stopped listening"));
+            }
+            self.event_log.truncate(40);
+            self.prev_pinned_live = now_live;
+        }
+        self.entries = next;
         self.last_refresh = Instant::now();
     }
 
@@ -114,7 +153,6 @@ impl PortKillerApp {
 impl eframe::App for PortKillerApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        // Minimize to tray on window close (when tray initialized)
         if ctx.input(|i| i.viewport().close_requested()) && self.tray.is_some() && !self.quitting {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
@@ -122,42 +160,49 @@ impl eframe::App for PortKillerApp {
 
         self.handle_tray(&ctx);
 
-        let interval = Duration::from_secs(self.cfg.auto_refresh_secs.max(1));
-        if self.last_refresh.elapsed() >= interval {
-            self.refresh();
+        if self.cfg.auto_refresh_secs > 0 {
+            let interval = Duration::from_secs(self.cfg.auto_refresh_secs);
+            if self.last_refresh.elapsed() >= interval {
+                self.refresh();
+            }
         }
         ctx.request_repaint_after(Duration::from_millis(500));
 
-        // Clear status toast after 5s
         if let Some((_, _, at)) = &self.status {
-            if at.elapsed() > Duration::from_secs(5) {
+            if at.elapsed() > Duration::from_secs(6) {
                 self.status = None;
             }
         }
 
-        let mut pending_kill_pid: Option<u32> = None;
+        let mut pending_kill_pid: Option<(u32, String)> = None;
+        let mut pending_kill_graceful: Option<u32> = None;
         let mut pending_kill_tree: Option<u32> = None;
         let mut pending_kill_project: Option<Vec<u32>> = None;
+        let mut pending_toggle_pin: Option<u16> = None;
+        let mut pending_ping: Option<u16> = None;
         let mut pending_status: Option<(String, bool)> = None;
 
         egui::Panel::top("top_bar").show(ui, |ui| {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.heading("Port Killer");
-                ui.add_space(8.0);
+                ui.add_space(6.0);
                 ui.add(
                     egui::TextEdit::singleline(&mut self.filter)
                         .hint_text("Filter port, process, project, cmd...")
-                        .desired_width(260.0),
+                        .desired_width(230.0),
                 );
                 if ui.button("Refresh").clicked() {
                     self.refresh();
                 }
-                if ui
-                    .checkbox(&mut self.cfg.show_system, "System")
-                    .changed()
-                {
+                if ui.checkbox(&mut self.cfg.show_system, "System").changed() {
                     self.cfg.save();
+                }
+                if ui
+                    .selectable_label(self.show_events, format!("Events ({})", self.event_log.len()))
+                    .clicked()
+                {
+                    self.show_events = !self.show_events;
                 }
                 if ui
                     .selectable_label(self.show_settings, "Settings")
@@ -166,8 +211,55 @@ impl eframe::App for PortKillerApp {
                     self.show_settings = !self.show_settings;
                 }
             });
+            ui.add_space(3.0);
+            ui.horizontal(|ui| {
+                for (c, label) in [
+                    (CatFilter::All, "All"),
+                    (CatFilter::Pinned, "Pinned"),
+                    (CatFilter::Dev, "Dev"),
+                    (CatFilter::AiMcp, "AI/MCP"),
+                    (CatFilter::Database, "Database"),
+                    (CatFilter::Web, "Web"),
+                    (CatFilter::Container, "Container"),
+                ] {
+                    if ui.selectable_label(self.cat_filter == c, label).clicked() {
+                        self.cat_filter = c;
+                    }
+                }
+                ui.separator();
+                ui.label(egui::RichText::new("Refresh:").weak());
+                for (secs, label) in [(1, "1s"), (3, "3s"), (5, "5s"), (10, "10s"), (0, "Off")] {
+                    if ui
+                        .selectable_label(self.cfg.auto_refresh_secs == secs, label)
+                        .clicked()
+                    {
+                        self.cfg.auto_refresh_secs = secs;
+                        self.cfg.save();
+                    }
+                }
+            });
             ui.add_space(4.0);
         });
+
+        if self.show_events {
+            egui::Panel::top("events_panel").show(ui, |ui| {
+                ui.add_space(3.0);
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Watched Port Activity").strong());
+                    if ui.small_button("Clear").clicked() {
+                        self.event_log.clear();
+                    }
+                });
+                if self.event_log.is_empty() {
+                    ui.label(egui::RichText::new("No pinned port transitions yet.").weak());
+                } else {
+                    for line in self.event_log.iter().take(6) {
+                        ui.label(line);
+                    }
+                }
+                ui.add_space(3.0);
+            });
+        }
 
         if self.show_settings {
             egui::Panel::top("settings_panel").show(ui, |ui| {
@@ -182,7 +274,10 @@ impl eframe::App for PortKillerApp {
                         .desired_width(f32::INFINITY),
                 );
                 ui.add_space(4.0);
-                ui.label(egui::RichText::new("Project aliases (substring=label, one per line):").strong());
+                ui.label(
+                    egui::RichText::new("Project aliases (substring=label, one per line):")
+                        .strong(),
+                );
                 ui.add(
                     egui::TextEdit::multiline(&mut self.aliases_input)
                         .desired_rows(2)
@@ -190,16 +285,18 @@ impl eframe::App for PortKillerApp {
                 );
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
+                    ui.checkbox(&mut self.cfg.confirm_kill, "Confirm before force kill");
+                    ui.checkbox(&mut self.cfg.notify_port_changes, "Log watched port changes");
                     if ui.checkbox(&mut self.start_on_boot, "Start with Windows").changed() {
                         set_autostart(self.start_on_boot);
-                        self.set_status(
+                        pending_status = Some((
                             if self.start_on_boot {
                                 "Enabled Start with Windows".into()
                             } else {
                                 "Disabled Start with Windows".into()
                             },
                             false,
-                        );
+                        ));
                     }
                     if ui.button("Save Settings").clicked() {
                         self.cfg.pinned_ports = self
@@ -229,14 +326,29 @@ impl eframe::App for PortKillerApp {
                             .collect();
                         self.cfg.save();
                         self.refresh();
-                        self.set_status("Settings saved.".to_string(), false);
+                        pending_status = Some(("Settings saved.".to_string(), false));
                     }
-                    ui.label(format!(
-                        "Auto-refresh: {}s",
-                        self.cfg.auto_refresh_secs
-                    ));
                 });
                 ui.add_space(4.0);
+            });
+        }
+
+        if let Some((pid, label)) = self.confirm_target.clone() {
+            egui::Panel::bottom("confirm_bar").show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.colored_label(
+                        egui::Color32::from_rgb(245, 190, 65),
+                        format!("Confirm kill {label} (PID {pid})?"),
+                    );
+                    if ui.button("Yes, Force Kill").clicked() {
+                        let _ = self.scanner.kill_pid_force(pid);
+                        self.confirm_target = None;
+                        self.refresh();
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.confirm_target = None;
+                    }
+                });
             });
         }
 
@@ -264,7 +376,6 @@ impl eframe::App for PortKillerApp {
         });
 
         egui::CentralPanel::default().show(ui, |ui| {
-            // Group visible entries by project name (keeping pinned projects first)
             let mut groups: BTreeMap<(bool, String), Vec<&PortEntry>> = BTreeMap::new();
             for entry in &self.entries {
                 if !self.matches_filter(entry) {
@@ -322,21 +433,35 @@ impl eframe::App for PortKillerApp {
 
                         for r in rows {
                             ui.horizontal(|ui| {
+                                if ui
+                                    .small_button(if r.is_pinned { "★" } else { "☆" })
+                                    .on_hover_text("Pin / watch port")
+                                    .clicked()
+                                {
+                                    pending_toggle_pin = Some(r.port);
+                                }
                                 let port_text = if r.is_pinned {
-                                    egui::RichText::new(format!("* :{}", r.port))
+                                    egui::RichText::new(format!(":{}", r.port))
                                         .strong()
                                         .color(egui::Color32::from_rgb(245, 190, 65))
                                 } else {
                                     egui::RichText::new(format!(":{}", r.port)).strong()
                                 };
-                                ui.add_sized([74.0, 20.0], egui::Label::new(port_text));
+                                ui.add_sized([58.0, 20.0], egui::Label::new(port_text));
                                 ui.add_sized(
-                                    [46.0, 20.0],
+                                    [62.0, 20.0],
+                                    egui::Label::new(
+                                        egui::RichText::new(r.category.label())
+                                            .color(category_color(r.category)),
+                                    ),
+                                );
+                                ui.add_sized(
+                                    [42.0, 20.0],
                                     egui::Label::new(egui::RichText::new(r.proto_label()).weak()),
                                 );
 
                                 let proc_label = ui.add_sized(
-                                    [200.0, 20.0],
+                                    [185.0, 20.0],
                                     egui::Label::new(format!(
                                         "{} (PID {})",
                                         r.process_name, r.pid
@@ -351,14 +476,13 @@ impl eframe::App for PortKillerApp {
                                 }
 
                                 ui.add_sized(
-                                    [72.0, 20.0],
+                                    [66.0, 20.0],
                                     egui::Label::new(format!("{:.1} MB", r.memory_mb)),
                                 );
 
                                 if r.child_count > 0 {
                                     ui.label(
-                                        egui::RichText::new(format!("+{} child", r.child_count))
-                                            .weak(),
+                                        egui::RichText::new(format!("+{}", r.child_count)).weak(),
                                     );
                                 }
 
@@ -367,10 +491,18 @@ impl eframe::App for PortKillerApp {
                                     |ui| {
                                         if ui
                                             .small_button("Kill")
-                                            .on_hover_text("Terminate this PID")
+                                            .on_hover_text("Force kill PID")
                                             .clicked()
                                         {
-                                            pending_kill_pid = Some(r.pid);
+                                            pending_kill_pid =
+                                                Some((r.pid, r.process_name.clone()));
+                                        }
+                                        if ui
+                                            .small_button("Stop")
+                                            .on_hover_text("Graceful stop (taskkill)")
+                                            .clicked()
+                                        {
+                                            pending_kill_graceful = Some(r.pid);
                                         }
                                         if r.child_count > 0
                                             && ui
@@ -379,6 +511,13 @@ impl eframe::App for PortKillerApp {
                                                 .clicked()
                                         {
                                             pending_kill_tree = Some(r.pid);
+                                        }
+                                        if ui
+                                            .small_button("Ping")
+                                            .on_hover_text("Probe HTTP/TCP latency")
+                                            .clicked()
+                                        {
+                                            pending_ping = Some(r.port);
                                         }
                                         if ui.small_button("Copy").clicked() {
                                             ctx.copy_text(format!("http://localhost:{}", r.port));
@@ -403,24 +542,53 @@ impl eframe::App for PortKillerApp {
             });
         });
 
-        // Execute deferred actions after UI draw
         if let Some((msg, is_err)) = pending_status {
             self.set_status(msg, is_err);
         }
-        if let Some(pid) = pending_kill_pid {
-            match self.scanner.kill_pid(pid) {
+        if let Some(port) = pending_toggle_pin {
+            if let Some(pos) = self.cfg.pinned_ports.iter().position(|&p| p == port) {
+                self.cfg.pinned_ports.remove(pos);
+                self.set_status(format!("Unpinned :{port}"), false);
+            } else {
+                self.cfg.pinned_ports.push(port);
+                self.cfg.pinned_ports.sort_unstable();
+                self.set_status(format!("Pinned & watching :{port}"), false);
+            }
+            self.pinned_input = self
+                .cfg
+                .pinned_ports
+                .iter()
+                .map(|p| p.to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            self.cfg.save();
+            self.refresh();
+        } else if let Some(port) = pending_ping {
+            let res = ping_port(port);
+            self.set_status(res, false);
+        } else if let Some(pid) = pending_kill_graceful {
+            match self.scanner.kill_pid_graceful(pid) {
                 Ok(msg) => self.set_status(msg, false),
                 Err(err) => self.set_status(err, true),
             }
             self.refresh();
+        } else if let Some((pid, name)) = pending_kill_pid {
+            if self.cfg.confirm_kill {
+                self.confirm_target = Some((pid, name));
+            } else {
+                match self.scanner.kill_pid_force(pid) {
+                    Ok(msg) => self.set_status(msg, false),
+                    Err(err) => self.set_status(err, true),
+                }
+                self.refresh();
+            }
         } else if let Some(pid) = pending_kill_tree {
             match self.scanner.kill_tree(pid) {
                 Ok(msg) => self.set_status(msg, false),
                 Err(err) => self.set_status(err, true),
             }
             self.refresh();
-        } else if let Some(pids) = pending_kill_project {
-            let mut unique: Vec<u32> = pids;
+        } else if let Some(mut unique) = pending_kill_project {
             unique.sort_unstable();
             unique.dedup();
             let mut ok_count = 0usize;
@@ -431,14 +599,10 @@ impl eframe::App for PortKillerApp {
                     Err(_) => fail_count += 1,
                 }
             }
-            if fail_count > 0 {
-                self.set_status(
-                    format!("Stopped {ok_count} tree(s), {fail_count} failed."),
-                    true,
-                );
-            } else {
-                self.set_status(format!("Stopped {ok_count} process tree(s)."), false);
-            }
+            self.set_status(
+                format!("Stopped {ok_count} tree(s), {fail_count} failed."),
+                fail_count > 0,
+            );
             self.refresh();
         }
     }
@@ -447,6 +611,18 @@ impl eframe::App for PortKillerApp {
 impl PortKillerApp {
     fn matches_filter(&self, entry: &PortEntry) -> bool {
         if !self.cfg.show_system && entry.is_system {
+            return false;
+        }
+        let cat_ok = match self.cat_filter {
+            CatFilter::All => true,
+            CatFilter::Pinned => entry.is_pinned,
+            CatFilter::Dev => entry.category == PortCategory::Dev,
+            CatFilter::AiMcp => entry.category == PortCategory::AiMcp,
+            CatFilter::Database => entry.category == PortCategory::Database,
+            CatFilter::Web => entry.category == PortCategory::WebServer,
+            CatFilter::Container => entry.category == PortCategory::Container,
+        };
+        if !cat_ok {
             return false;
         }
         let q = self.filter.trim().to_lowercase();
@@ -458,6 +634,18 @@ impl PortKillerApp {
             || entry.process_name.to_lowercase().contains(&q)
             || entry.project.to_lowercase().contains(&q)
             || entry.cmdline.to_lowercase().contains(&q)
+    }
+}
+
+fn category_color(c: PortCategory) -> egui::Color32 {
+    match c {
+        PortCategory::Dev => egui::Color32::from_rgb(100, 190, 250),
+        PortCategory::Database => egui::Color32::from_rgb(245, 175, 70),
+        PortCategory::WebServer => egui::Color32::from_rgb(110, 215, 140),
+        PortCategory::AiMcp => egui::Color32::from_rgb(185, 130, 250),
+        PortCategory::Container => egui::Color32::from_rgb(90, 210, 215),
+        PortCategory::System => egui::Color32::from_rgb(145, 145, 155),
+        PortCategory::Other => egui::Color32::from_rgb(175, 175, 185),
     }
 }
 

@@ -10,16 +10,22 @@ pub struct AppConfig {
     pub aliases: BTreeMap<String, String>,
     pub show_system: bool,
     pub auto_refresh_secs: u64,
+    #[serde(default)]
+    pub confirm_kill: bool,
+    #[serde(default)]
+    pub notify_port_changes: bool,
 }
 
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
-            pinned_ports: vec![3000, 3001, 4200, 5000, 5173, 5174, 8000, 8080, 8787],
+            pinned_ports: vec![3000, 3001, 4200, 4717, 5000, 5173, 5174, 5432, 6379, 8000, 8080, 8787],
             dev_roots: vec![r"E:\Projects".to_string()],
             aliases: BTreeMap::new(),
             show_system: false,
             auto_refresh_secs: 3,
+            confirm_kill: false,
+            notify_port_changes: true,
         }
     }
 }
