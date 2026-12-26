@@ -9,6 +9,17 @@ use eframe::egui;
 use scanner::{ping_port, PortCategory, PortEntry, PortScanner};
 use std::collections::{BTreeMap, HashSet};
 use std::process::Command;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+fn silent_cmd(prog: &str) -> Command {
+    let mut c = Command::new(prog);
+    #[cfg(windows)]
+    c.creation_flags(CREATE_NO_WINDOW);
+    c
+}
 use std::time::{Duration, Instant};
 use tray::{AppTray, TrayAction};
 
@@ -652,7 +663,7 @@ fn category_color(c: PortCategory) -> egui::Color32 {
 const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 
 fn is_autostart_enabled() -> bool {
-    Command::new("reg")
+    silent_cmd("reg")
         .args(["query", RUN_KEY, "/v", "PortKiller"])
         .output()
         .map(|o| o.status.success())
@@ -663,12 +674,12 @@ fn set_autostart(enable: bool) {
     if enable {
         if let Ok(exe) = std::env::current_exe() {
             let val = format!("\"{}\"", exe.display());
-            let _ = Command::new("reg")
+            let _ = silent_cmd("reg")
                 .args(["add", RUN_KEY, "/v", "PortKiller", "/t", "REG_SZ", "/d", &val, "/f"])
                 .output();
         }
     } else {
-        let _ = Command::new("reg")
+        let _ = silent_cmd("reg")
             .args(["delete", RUN_KEY, "/v", "PortKiller", "/f"])
             .output();
     }

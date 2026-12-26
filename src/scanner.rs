@@ -5,6 +5,17 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::process::Command;
 use std::time::{Duration, Instant};
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+fn silent_cmd(prog: &str) -> Command {
+    let mut c = Command::new(prog);
+    #[cfg(windows)]
+    c.creation_flags(CREATE_NO_WINDOW);
+    c
+}
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use windows::Win32::NetworkManagement::IpHelper::{
     GetExtendedTcpTable, MIB_TCP6TABLE_OWNER_PID, MIB_TCPTABLE_OWNER_PID,
@@ -160,7 +171,7 @@ impl PortScanner {
     }
 
     pub fn kill_pid_graceful(&mut self, pid: u32) -> Result<String, String> {
-        let out = Command::new("taskkill")
+        let out = silent_cmd("taskkill")
             .args(["/PID", &pid.to_string()])
             .output()
             .map_err(|e| format!("taskkill: {e}"))?;
