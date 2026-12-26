@@ -35,7 +35,35 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Port Killer",
         options,
-        Box::new(|_cc| Ok(Box::new(PortKillerApp::new()))),
+        Box::new(|cc| {
+            let mut fonts = egui::FontDefinitions::default();
+            fonts.font_data.insert(
+                "instrument_sans".to_owned(),
+                std::sync::Arc::new(egui::FontData::from_static(include_bytes!(
+                    "../assets/InstrumentSans.ttf"
+                ))),
+            );
+            fonts
+                .families
+                .entry(egui::FontFamily::Proportional)
+                .or_default()
+                .insert(0, "instrument_sans".to_owned());
+            cc.egui_ctx.set_fonts(fonts);
+            let mut visuals = egui::Visuals::dark();
+            visuals.panel_fill = egui::Color32::from_rgb(15, 16, 15);
+            visuals.window_fill = egui::Color32::from_rgb(22, 24, 22);
+            visuals.extreme_bg_color = egui::Color32::from_rgb(11, 12, 11);
+            visuals.selection.bg_fill = egui::Color32::from_rgba_unmultiplied(5, 168, 100, 65);
+            visuals.selection.stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(15, 191, 117));
+            visuals.widgets.noninteractive.bg_fill = egui::Color32::from_rgb(22, 24, 22);
+            visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(34, 38, 34));
+            visuals.widgets.inactive.bg_fill = egui::Color32::from_rgb(26, 29, 26);
+            visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(36, 41, 36);
+            visuals.widgets.active.bg_fill = egui::Color32::from_rgb(5, 168, 100);
+            visuals.hyperlink_color = egui::Color32::from_rgb(44, 211, 140);
+            cc.egui_ctx.set_visuals(visuals);
+            Ok(Box::new(PortKillerApp::new()))
+        }),
     )
 }
 
