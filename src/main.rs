@@ -374,6 +374,22 @@ impl eframe::App for PortKillerApp {
                         pending_status = Some(("Settings saved.".to_string(), false));
                     }
                 });
+                ui.add_space(6.0);
+                ui.separator();
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("Killswitch v0.1.0 · Built by")
+                            .size(11.0)
+                            .color(egui::Color32::from_rgb(138, 138, 148)),
+                    );
+                    ui.hyperlink_to(
+                        egui::RichText::new("Aakarsh Goyal")
+                            .size(11.0)
+                            .color(egui::Color32::from_rgb(220, 220, 228)),
+                        "https://aakarshgoyal.in",
+                    );
+                });
                 ui.add_space(4.0);
             });
         }
